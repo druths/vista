@@ -18,6 +18,46 @@ import { SortControls } from "./SortControls";
 const AUTOSAVE_MS = 900;
 const PREVIEW_CHARS = 200;
 
+const DRAFT_PREFIX = "vista.draft:";
+
+/**
+ * Unsaved text, kept in the browser.
+ *
+ * The editor's content otherwise lives only in React state, so a refresh, a
+ * closed tab or a crash inside the autosave window loses whatever was typed.
+ * Written on every keystroke rather than on the debounce — a draft that is
+ * itself 900ms behind defeats the point.
+ */
+function readDraft(name: string): string | null {
+  try {
+    return localStorage.getItem(DRAFT_PREFIX + name);
+  } catch {
+    return null; // private browsing, or site data blocked
+  }
+}
+
+function writeDraft(name: string, content: string): void {
+  try {
+    localStorage.setItem(DRAFT_PREFIX + name, content);
+  } catch {
+    // Out of quota or blocked; the note still saves to the server as before.
+  }
+}
+
+function clearDraft(name: string): void {
+  try {
+    localStorage.removeItem(DRAFT_PREFIX + name);
+  } catch {
+    // Nothing to do.
+  }
+}
+
+/** The filename without its extension, for when the server can't be reached
+ *  to tell us the title. */
+function titleFromName(name: string): string {
+  return name.replace(/\.[^.]+$/, "");
+}
+
 /**
  * The note's first markdown heading, or "" if it has none.
  *
@@ -330,16 +370,37 @@ function NoteEditor({
 
   useEffect(() => {
     let cancelled = false;
+    const draft = readDraft(name);
     readNote(name)
       .then((note) => {
         if (cancelled) return;
-        setContent(note.content);
-        setTitle(note.title);
         persisted.current = note.content;
-        setState("saved");
+        setTitle(note.title);
+        if (draft !== null && draft !== note.content) {
+          // Typed but never confirmed by the server — that text wins, and
+          // stays marked unsaved so it gets written.
+          setContent(draft);
+          setState("dirty");
+        } else {
+          clearDraft(name);
+          setContent(note.content);
+          setState("saved");
+        }
         setReady(true);
       })
-      .catch((error) => !cancelled && onError(error.message));
+      .catch((error) => {
+        if (cancelled) return;
+        if (draft !== null) {
+          // Offline, or the server is unreachable. Show what was typed rather
+          // than an error over an empty editor.
+          setContent(draft);
+          setTitle(titleFromName(name));
+          setState("dirty");
+          setReady(true);
+          return;
+        }
+        onError(error.message);
+      });
     return () => {
       cancelled = true;
     };
@@ -352,6 +413,8 @@ function NoteEditor({
       try {
         await saveNote(name, next);
         persisted.current = next;
+        // The server has it; the local copy has nothing left to protect.
+        clearDraft(name);
         setState("saved");
         attempt.current = 0;
         if (retry.current) {
@@ -378,6 +441,7 @@ function NoteEditor({
   function handleChange(next: string) {
     setContent(next);
     setState("dirty");
+    writeDraft(name, next);
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void flush(next), AUTOSAVE_MS);
   }
@@ -412,6 +476,13 @@ function NoteEditor({
     try {
       const renamed = await renameNote(name, next);
       setTitle(renamed.title);
+      // The editor remounts under the new name, so the draft has to move with
+      // it or unsaved text would be stranded under the old key.
+      const draft = readDraft(name);
+      if (draft !== null) {
+        writeDraft(renamed.name, draft);
+        clearDraft(name);
+      }
       onRenamed(name, renamed);
     } catch (error) {
       onError((error as Error).message);
@@ -422,6 +493,7 @@ function NoteEditor({
     if (!window.confirm(`Delete “${title}”? This removes the file from the workspace.`)) return;
     try {
       await deleteNote(name);
+      clearDraft(name);
       onDeleted(name);
       onClose();
     } catch (error) {
