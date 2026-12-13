@@ -357,6 +357,8 @@ function NoteEditor({
   const [preview, setPreview] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [ready, setReady] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const timer = useRef<number | null>(null);
   // Tracks what's on the server so autosave can skip no-op writes.
   const persisted = useRef("");
@@ -399,6 +401,9 @@ function NoteEditor({
           setReady(true);
           return;
         }
+        // Without this the body would spin forever on a note that can't be
+        // opened.
+        setLoadError(error.message);
         onError(error.message);
       });
     return () => {
@@ -474,6 +479,9 @@ function NoteEditor({
     const next = window.prompt("Rename note", headingOf(content) || title);
     if (!next || next === title) return;
     try {
+      // The editor remounts under the new name when this lands, so anything
+      // typed in between would be discarded. Hold the body shut instead.
+      setRenaming(true);
       const renamed = await renameNote(name, next);
       setTitle(renamed.title);
       // The editor remounts under the new name, so the draft has to move with
@@ -485,6 +493,7 @@ function NoteEditor({
       }
       onRenamed(name, renamed);
     } catch (error) {
+      setRenaming(false);
       onError((error as Error).message);
     }
   }
@@ -500,6 +509,9 @@ function NoteEditor({
       onError((error as Error).message);
     }
   }
+
+  // Nothing in the body is usable until the note is here and staying put.
+  const busy = !ready || renaming;
 
   // Short text that doesn't change the header's size as it cycles; the full
   // wording is on hover.
@@ -530,15 +542,27 @@ function NoteEditor({
             label={preview ? "Edit" : "Preview"}
             path={preview ? icons.edit : icons.preview}
             onClick={() => setPreview((v) => !v)}
+            disabled={busy}
           />
-          <IconButton label="Rename note" path={icons.rename} onClick={handleRename} />
+          <IconButton
+            label="Rename note"
+            path={icons.rename}
+            onClick={handleRename}
+            disabled={busy}
+          />
           <IconButton
             label="Save now"
             path={icons.save}
             onClick={() => void flush(content)}
-            disabled={state === "saving" || state === "saved"}
+            disabled={busy || state === "saving" || state === "saved"}
           />
-          <IconButton label="Delete note" path={icons.trash} onClick={handleDelete} danger />
+          <IconButton
+            label="Delete note"
+            path={icons.trash}
+            onClick={handleDelete}
+            disabled={busy}
+            danger
+          />
           {/* Last and right-aligned, so its text growing pushes nothing. */}
           <span className={`editor-state ${status.tone}`} title={status.full}>
             <span className="dot" />
@@ -547,7 +571,23 @@ function NoteEditor({
         </div>
       </div>
 
-      {preview ? (
+      {loadError ? (
+        <div className="empty">
+          <strong>Couldn't open this note</strong>
+          <span>{loadError}</span>
+          <button className="btn-outline" onClick={onClose}>
+            Back to notes
+          </button>
+        </div>
+      ) : busy ? (
+        // No editor until there's something to edit. It used to render empty
+        // and focused while the note was still loading, so anything typed was
+        // replaced the moment the fetch resolved.
+        <div className="loading-pane">
+          <span className="spinner" />
+          {renaming ? "Renaming…" : "Opening…"}
+        </div>
+      ) : preview ? (
         <div
           className="preview"
           dangerouslySetInnerHTML={{ __html: marked.parse(content, { async: false }) as string }}

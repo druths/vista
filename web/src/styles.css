@@ -441,6 +441,31 @@ input:focus, textarea:focus, select:focus {
   background: currentColor;
   flex: 0 0 auto;
 }
+.loading-pane {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-faint);
+  font-size: 13px;
+}
+.spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Still turns, so it reads as working, just not insistently. */
+  .spinner { animation-duration: 2.4s; }
+}
+
 .editor-state.pending { color: var(--accent); }
 .editor-state.failed { color: var(--danger); }
 
